@@ -117,6 +117,21 @@ def test_bad_initial_jacobian_is_retried_from_three_surfaces():
     np.testing.assert_allclose(lasym_wout.zmns, wout.zmns, rtol=0.0, atol=2e-11)
 
 
+def test_pinned_m1_gauge_converges_at_half_constraint():
+    # ConStellaration boundary DCaUizWEEjG6oHsffeztGFU, with the input the
+    # ConStellaration forward model builds and tcon0 = 0.5: with the VMEC 8.52
+    # gauge the residual of the ns = 71 step stalls near 2e-9, with the m = 1
+    # gauge held from the boundary it converges
+    vmec_input = vmecpp.VmecInput.from_file(
+        TEST_DATA_DIR / "constellaration_m1_gauge_drift.json"
+    )
+    assert vmec_input.tcon0 == 0.5
+    assert vmec_input.always_fix_m1_gauge
+    wout = vmecpp.run(vmec_input, verbose=False).wout
+    assert wout.ier_flag == 0
+    assert max(wout.fsqr, wout.fsqz, wout.fsql) <= vmec_input.ftol_array[-1]
+
+
 # We trust the C++ tests to cover the hot restart functionality properly,
 # here we just want to test that the Python API for it works.
 def test_run_with_hot_restart():
@@ -134,6 +149,24 @@ def test_run_with_hot_restart():
     )
 
     assert vmec_output_hot_restarted.wout.niter == 2
+
+
+def test_run_with_hot_restart_from_wout(tmp_path):
+    vmec_input = vmecpp.VmecInput.from_file(TEST_DATA_DIR / "cma.json")
+    vmec_output = vmecpp.run(vmec_input, verbose=False)
+    wout_path = tmp_path / "wout_cma.nc"
+    vmec_output.wout.save(wout_path)
+    wout = vmecpp.VmecWOut.from_wout_file(wout_path)
+
+    vmec_input.ns_array = vmec_input.ns_array[-1:]
+    vmec_input.ftol_array = vmec_input.ftol_array[-1:]
+    vmec_input.niter_array = vmec_input.niter_array[-1:]
+    restarted = vmecpp.run(vmec_input, verbose=False, restart_from=wout)
+    assert restarted.wout.niter == 2
+
+    mismatched = vmec_input.model_copy(update={"ntor": vmec_input.ntor + 1})
+    with pytest.raises(vmecpp.HotRestartMismatchError, match="ntor"):
+        vmecpp.run(mismatched, verbose=False, restart_from=wout)
 
 
 def test_hot_restart_matches_ns_against_the_wout_of_the_state():
@@ -242,6 +275,32 @@ def test_free_boundary_run_with_mgrid_mode_none(tmp_path):
     assert vmecpp.VmecWOut.from_wout_file(wout_filename).mgrid_mode == ""
 
 
+def test_axisymmetric_free_boundary_equilibrium_does_not_depend_on_nfp():
+    """solovev_free_bdy at nfp = 5 reproduces the equilibrium at nfp = 1, each with the
+    field of its coils on the grid of its mgrid file."""
+    vmec_input = vmecpp.VmecInput.from_file(TEST_DATA_DIR / "solovev_free_bdy.json")
+    makegrid_params = vmecpp.MakegridParameters.from_file(
+        TEST_DATA_DIR / "makegrid_parameters_solovev.json"
+    )
+    wouts = []
+    for nfp in [1, 5]:
+        vmec_input.nfp = nfp
+        makegrid_params.number_of_field_periods = nfp
+        response = vmecpp.MagneticFieldResponseTable.from_coils_file(
+            TEST_DATA_DIR / "coils.solovev", makegrid_params
+        )
+        wouts.append(vmecpp.run(vmec_input, response, verbose=False).wout)
+
+    for name in ["rmnc", "zmns", "lmns", "iotaf", "bmnc"]:
+        np.testing.assert_allclose(
+            getattr(wouts[1], name),
+            getattr(wouts[0], name),
+            rtol=0,
+            atol=1e-12,
+            err_msg=name,
+        )
+
+
 def test_vmecinput_io():
     vmec_input = vmecpp.VmecInput.from_file(TEST_DATA_DIR / "cma.json")
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -312,6 +371,8 @@ _MISSING_FORTRAN_VARIABLES = [
 """The complete list of variables that can be found in Fortran VMEC wout files but not
 in wout files produced by VMEC++."""
 
+_EXTRA_VMEC_VARIABLES = {"lcfs_force"}
+
 
 def _to_8_52_reference(varname, actual, desired, xm_nyq):
     """Restrict a comparison against a VMEC 8.52 reference to what VMEC++ shares.
@@ -358,7 +419,9 @@ def test_vmecwout_io():
     expected_variables = set(expected_dataset.variables.keys()) - set(
         _MISSING_FORTRAN_VARIABLES
     )
-    assert expected_variables == set(test_dataset.variables.keys())
+    assert expected_variables | _EXTRA_VMEC_VARIABLES == set(
+        test_dataset.variables.keys()
+    )
 
     for varname, expected_value in expected_dataset.variables.items():
         if varname in _MISSING_FORTRAN_VARIABLES:

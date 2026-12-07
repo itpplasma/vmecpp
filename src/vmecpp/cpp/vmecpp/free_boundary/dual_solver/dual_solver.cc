@@ -12,16 +12,19 @@
 
 namespace vmecpp {
 
-DualSolver::DualSolver(
-    const Sizes* s, const TangentialPartitioning* tp,
-    const MGridProvider* mgrid, std::unique_ptr<FreeBoundaryBase> primary,
-    std::unique_ptr<FreeBoundaryBase> shadow,
-    std::span<const double> primary_b_sq_vac,
-    std::span<const double> shadow_b_sq_vac, double* shadow_b_sub_u_vac,
-    double* shadow_b_sub_v_vac, const std::string& dump_path,
-    std::span<double> bSqVacShare, std::span<double> vacuum_b_r_share,
-    std::span<double> vacuum_b_phi_share, std::span<double> vacuum_b_z_share)
-    : FreeBoundaryBase(s, tp, mgrid, bSqVacShare, vacuum_b_r_share,
+DualSolver::DualSolver(const Sizes* s, const TangentialPartitioning* tp,
+                       const MagneticFieldFunction* magnetic_field,
+                       std::unique_ptr<FreeBoundaryBase> primary,
+                       std::unique_ptr<FreeBoundaryBase> shadow,
+                       std::span<const double> primary_b_sq_vac,
+                       std::span<const double> shadow_b_sq_vac,
+                       double* shadow_b_sub_u_vac, double* shadow_b_sub_v_vac,
+                       const std::string& dump_path,
+                       std::span<double> bSqVacShare,
+                       std::span<double> vacuum_b_r_share,
+                       std::span<double> vacuum_b_phi_share,
+                       std::span<double> vacuum_b_z_share)
+    : FreeBoundaryBase(s, tp, magnetic_field, bSqVacShare, vacuum_b_r_share,
                        vacuum_b_phi_share, vacuum_b_z_share),
       primary_(std::move(primary)),
       shadow_(std::move(shadow)),

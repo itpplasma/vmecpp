@@ -16,13 +16,13 @@
 namespace vmecpp {
 
 Biest::Biest(const Sizes* s, const TangentialPartitioning* tp,
-             const MGridProvider* mgrid, int accuracy_digits,
+             const MagneticFieldFunction* magnetic_field, int accuracy_digits,
              std::span<double> coil_b_r_share, std::span<double> coil_b_p_share,
              std::span<double> coil_b_z_share, std::span<double> b_plasma_share,
              std::span<double> bSqVacShare, std::span<double> vacuum_b_r_share,
              std::span<double> vacuum_b_phi_share,
              std::span<double> vacuum_b_z_share)
-    : FreeBoundaryBase(s, tp, mgrid, bSqVacShare, vacuum_b_r_share,
+    : FreeBoundaryBase(s, tp, magnetic_field, bSqVacShare, vacuum_b_r_share,
                        vacuum_b_phi_share, vacuum_b_z_share),
       accuracy_digits_(accuracy_digits),
       coil_b_r_share_(coil_b_r_share),

@@ -38,6 +38,7 @@ from vmecpp import _util, autodiff_wout
 from vmecpp import geometry as _geometry
 from vmecpp._continuation import _run_fourier_continuation, interpolate_solution
 from vmecpp._free_boundary import (
+    MagneticFieldFunction,
     MagneticFieldResponseTable,
     MakegridParameters,
 )
@@ -554,11 +555,21 @@ class VmecInput(BaseModelWithNumpy):
 
     lbsubs: bool = False
     """If true, recompute the full-grid covariant B_s by solving radial force balance
-    (lbsubs flag in Fortran VMEC)."""
+    with regularized radial derivatives.
+
+    Helps with getting more physical currents for post-processing involving `B_s`
+    like diagnostic reconstruction, DMerc, or toroidal current densities.
+    https://proximafusion.github.io/vmecpp/tutorials/fixed_boundary.html
+    """
 
     backup_evaluated_state: bool = True
     """If true, restart backups hold the state of the last force evaluation; if false,
     they hold the advanced state, as in educational_VMEC and the reference files."""
+
+    always_fix_m1_gauge: bool = False
+    """If true, the m = 1 gauge of R and Z is set from the boundary at the start of
+    every multigrid step and held there; if false, it is held only in the first
+    iteration of a multigrid step and while fsqz < 1e-6, as in VMEC 8.52."""
 
     return_outputs_even_if_not_converged: bool = False
     """If true, return a wout even if VMEC++ did not converge, instead of raising a
@@ -1263,6 +1274,11 @@ class VmecWOut(BaseModelWithNumpy):
     )
     """Evolution of the force residual at the vacuum boundary along the run."""
 
+    lcfs_force: jt.Float[NpOrJax, "time"] = pydantic.Field(
+        default_factory=lambda: np.array([])
+    )
+    """Evolution of the normalized squared R and Z force residuals on the LCFS."""
+
     restart_reason_timetrace: typing.Annotated[
         jt.Int[NpOrJax, "time"],
         pydantic.Field(alias="restart_reasons"),
@@ -1375,13 +1391,54 @@ class VmecWOut(BaseModelWithNumpy):
     currumnc: jt.Float[NpOrJax, "mn_mode_nyq n_surfaces"] = pydantic.Field(
         default_factory=lambda: np.array([])
     )
-    r"""Fourier coefficients (cos) of :math:`\sqrt{g} J^{\theta}` on the full-grid."""
+    r"""Fourier coefficients (cos) of :math:`\sqrt{g} J^{\theta}` on the full-grid.
+
+    Evaluate the cosine series with ``xm_nyq * theta - xn_nyq * zeta``, add
+    the sine series from ``currumns`` when present, then divide by the Jacobian
+    :math:`\sqrt{g}` at the same points to obtain :math:`J^{\theta}`. ``xn_nyq``
+    already includes ``nfp``. These coefficients include the factor :math:`1/\mu_0`;
+    do not divide by :math:`\mu_0` again. Prefer these exported currents when
+    computing current-dependent quantities.
+
+    At an interior full-grid index ``j``, the matching Jacobian is obtained by
+    averaging half-grid Fourier coefficients at columns ``j`` and ``j + 1``
+    of ``gmnc`` and, when present, ``gmns``. Axis and boundary currents are
+    extrapolated values.
+
+    Consumers rebuilding currents from covariant B must use the same radial
+    derivative as VMEC++. With ``lbsubs=True``, the full-grid B_s is paired with
+    the sqrt(s)-regularized odd-m derivative of B_u and B_v. For either component
+    Q, write ``Q = sqrt(s) * q`` for odd m and evaluate at interior surface j::
+
+        h = 1 / (ns - 1)
+        s = j * h
+        q_inner = Q[j] / sqrt((j - 0.5) * h)
+        q_outer = Q[j + 1] / sqrt((j + 0.5) * h)
+        dQ_ds = sqrt(s) * (q_outer - q_inner) / h
+        dQ_ds += (q_inner + q_outer) / (4 * sqrt(s))
+
+    Here Q is one Fourier coefficient across the stored half-grid columns;
+    apply this to both sine and cosine coefficients. Even m uses the ordinary
+    difference ``(Q[j + 1] - Q[j]) / h``. Angular derivatives of B_s use the
+    Fourier basis. The same rule applies to other calculations combining these
+    radial derivatives with B_s. Plain odd-m differences break the cancellation
+    at the axis and can produce a spurious current growing as :math:`h^{-1/2}`
+    under radial refinement.
+    """
 
     # Defaulted for backwards compatibility with old wout files
     currvmnc: jt.Float[NpOrJax, "mn_mode_nyq n_surfaces"] = pydantic.Field(
         default_factory=lambda: np.array([])
     )
-    r"""Fourier coefficients (cos) of :math:`\sqrt{g} J^{\zeta}` on the full-grid."""
+    r"""Fourier coefficients (cos) of :math:`\sqrt{g} J^{\zeta}` on the full-grid.
+
+    Reconstruct with ``xm_nyq``, ``xn_nyq``, and the sine partner ``currvmns``,
+    then divide by the full-grid Jacobian. The physical toroidal current density
+    is :math:`J_{\phi} = R J^{\zeta}` in A/m^2. The factor :math:`1/\mu_0` is
+    already included. See ``currumnc`` for Jacobian interpolation and the required
+    sqrt(s)-regularized odd-m derivative when rebuilding currents from B_s,
+    B_u, and B_v.
+    """
 
     rmnc: jt.Float[NpOrJax, "mn_mode n_surfaces"]
     """Fourier coefficients (cos) for ``R`` of the geometry of the flux surfaces on the
@@ -1454,11 +1511,17 @@ class VmecWOut(BaseModelWithNumpy):
 
     currumns: jt.Float[NpOrJax, "mn_mode_nyq n_surfaces"] | None = None
     r"""Fourier coefficients (sin) of :math:`\sqrt{g} J^{\theta}` on the full-grid; non-
-    stellarator-symmetric."""
+    stellarator-symmetric.
+
+    Use together with ``currumnc`` as described there.
+    """
 
     currvmns: jt.Float[NpOrJax, "mn_mode_nyq n_surfaces"] | None = None
     r"""Fourier coefficients (sin) of :math:`\sqrt{g} J^{\zeta}` on the full-grid; non-
-    stellarator-symmetric."""
+    stellarator-symmetric.
+
+    Use together with ``currvmnc`` as described there.
+    """
 
     pcurr_type: ProfileType
     """Parametrization of toroidal current profile (copied from input)."""
@@ -2809,7 +2872,7 @@ def _run_traced(
     *,
     max_threads: int | None,
     verbose: bool | int | OutputMode,
-    restart_from: VmecOutput | None,
+    restart_from: VmecOutput | VmecWOut | None,
 ) -> VmecOutput:
     """Run() for a boundary ``rbc, zbs`` that JAX differentiates or traces.
 
@@ -3085,11 +3148,11 @@ class SolverState:
 
 def run(
     input: VmecInput,
-    magnetic_field: MagneticFieldResponseTable | None = None,
+    magnetic_field: MagneticFieldResponseTable | MagneticFieldFunction | None = None,
     *,
     max_threads: int | None = None,
     verbose: bool | int | OutputMode = OutputMode.PROGRESS,
-    restart_from: VmecOutput | None = None,
+    restart_from: VmecOutput | VmecWOut | None = None,
     iteration_callback: typing.Callable[[SolverState], bool | None] | None = None,
 ) -> VmecOutput:
     """Run VMEC++ using the provided input. This is the main entrypoint for both fixed-
@@ -3097,8 +3160,10 @@ def run(
 
     Args:
         input: a VmecInput instance, corresponding to the contents of a classic VMEC input file
-        magnetic_field: if present, VMEC++ will pass the magnetic field object in memory instead of reading
-            it from an mgrid file (only relevant in free-boundary runs).
+        magnetic_field: the external magnetic field of a free-boundary run, used instead of the
+            mgrid file in the input: either a MagneticFieldResponseTable, which is weighted by
+            `input.extcur` and interpolated like an mgrid, or a :data:`MagneticFieldFunction`
+            ``b_r, b_phi, b_z = f(r, phi, z)`` evaluated at the plasma boundary points.
         max_threads: maximum number of threads that VMEC++ should spawn. The actual number might still
             be lower that this in case there are too few flux surfaces to keep these many threads
             busy. If None, a number of threads equal to the number of logical cores is used.
@@ -3108,7 +3173,7 @@ def run(
             2. animated progress bar for TTY enabled terminals
             3. animated progress bar for non-TTY outputs (e.g. Jupyter)
         restart_from: if present, VMEC++ is initialized using the converged equilibrium from the
-            provided VmecOutput. This can dramatically decrease the number of iterations to
+            provided VmecOutput or VmecWOut (e.g. loaded with `VmecWOut.from_wout_file`). This can dramatically decrease the number of iterations to
             convergence when running VMEC++ on a configuration that is very similar to the `restart_from` equilibrium.
             If `input.mpol`/`input.ntor` is a sequence (see below), this is used to hot-restart
             only the first continuation step; later steps always hot-restart from the previous one.
@@ -3148,6 +3213,9 @@ def run(
         )
 
     if not isinstance(input.mpol, int) or not isinstance(input.ntor, int):
+        if isinstance(restart_from, VmecWOut):
+            msg = "Fourier continuation requires restart_from to be a VmecOutput"
+            raise TypeError(msg)
         return _run_fourier_continuation(
             input,
             magnetic_field,
@@ -3161,6 +3229,17 @@ def run(
 
     if restart_from is None:
         initial_state = None
+    elif isinstance(restart_from, VmecWOut):
+        for name in ("lasym", "mpol", "ntor"):
+            if getattr(restart_from, name) != getattr(input, name):
+                msg = (
+                    f"Mismatch in variable '{name}' between hot restart wout "
+                    f"({getattr(restart_from, name)}) and input ({getattr(input, name)})."
+                )
+                raise HotRestartMismatchError(msg)
+        initial_state = _vmecpp.HotRestartState(
+            wout=restart_from._to_cpp_wout(), indata=cpp_indata
+        )
     else:
         initial_state = _vmecpp.HotRestartState(
             wout=restart_from.wout._to_cpp_wout(),
@@ -3196,7 +3275,7 @@ def run(
             verbose=_verbose.value,
             iteration_callback=cpp_iteration_callback,
         )
-    else:
+    elif isinstance(magnetic_field, MagneticFieldResponseTable):
         # magnetic_response_table takes precedence anyway, but let's be explicit, to ensure
         # we don't silently use the mgrid file in input, instead of the magnetic_response_table object.
         cpp_indata.mgrid_file = "NONE"
@@ -3208,6 +3287,22 @@ def run(
             verbose=_verbose.value,
             iteration_callback=cpp_iteration_callback,
         )
+    elif callable(magnetic_field):
+        cpp_indata.mgrid_file = "NONE"
+        cpp_output_quantities = _vmecpp.run(
+            cpp_indata,
+            magnetic_field=magnetic_field,
+            initial_state=initial_state,
+            max_threads=max_threads,
+            verbose=_verbose.value,
+            iteration_callback=cpp_iteration_callback,
+        )
+    else:
+        msg = (
+            "magnetic_field must be a MagneticFieldResponseTable or a callable, but is "
+            f"{type(magnetic_field).__name__}"
+        )
+        raise TypeError(msg)
 
     wout = VmecWOut._from_cpp_wout(cpp_output_quantities.wout)
     return VmecOutput(
@@ -3400,6 +3495,7 @@ __all__ = [  # noqa: RUF022
     "Mercier",
     "Threed1Volumetrics",
     "MakegridParameters",
+    "MagneticFieldFunction",
     "MagneticFieldResponseTable",
     "FreeBoundaryMethod",
     "IterationStyle",
