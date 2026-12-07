@@ -14,10 +14,12 @@ on:
             - .github/workflows/copilot-setup-steps.yml
     merge_group:
 
-# CI-only dependency workaround, see .github/constraints.txt
+# CI-only dependency workarounds, see .github/constraints.txt and .github/uv.toml
 env:
   PIP_CONSTRAINT: ${{ github.workspace }}/.github/constraints.txt
   UV_CONSTRAINT: ${{ github.workspace }}/.github/constraints.txt
+  PIP_ONLY_BINARY: netCDF4
+  UV_CONFIG_FILE: ${{ github.workspace }}/.github/uv.toml
 
 jobs:
     # The job MUST be called `copilot-setup-steps` or it will not be picked up by Copilot.

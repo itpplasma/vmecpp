@@ -41,7 +41,7 @@ class DualSolver : public FreeBoundaryBase {
   // shadow_b_sub_{u,v}_vac: shared (across threads) locations receiving the
   // shadow solver's net-current integrals; only used for the dump.
   DualSolver(const Sizes* s, const TangentialPartitioning* tp,
-             const MGridProvider* mgrid,
+             const MagneticFieldFunction* magnetic_field,
              std::unique_ptr<FreeBoundaryBase> primary,
              std::unique_ptr<FreeBoundaryBase> shadow,
              std::span<const double> primary_b_sq_vac,

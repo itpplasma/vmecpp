@@ -52,7 +52,7 @@ class Biest : public FreeBoundaryBase {
   // coil_b_{r,p,z}_share: shared scratch, size Sizes::nZnT.
   // b_plasma_share: shared scratch, size 3 * nZeta * nThetaEven.
   Biest(const Sizes* s, const TangentialPartitioning* tp,
-        const MGridProvider* mgrid, int accuracy_digits,
+        const MagneticFieldFunction* magnetic_field, int accuracy_digits,
         std::span<double> coil_b_r_share, std::span<double> coil_b_p_share,
         std::span<double> coil_b_z_share, std::span<double> b_plasma_share,
         std::span<double> bSqVacShare, std::span<double> vacuum_b_r_share,

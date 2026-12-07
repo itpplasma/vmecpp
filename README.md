@@ -37,12 +37,12 @@ Compared to its Fortran predecessors, VMEC++:
 - has a zero-crash policy and reports issues via standard Python exceptions
 - allows hot-restarting a run from a previous converged state (see [Hot restart](#hot-restart))
 - supports inputs in the classic INDATA format as well as simpler-to-parse JSON files; it is also simple to construct input objects programmatically in Python
-- typically runs faster
+- runs faster in the majority of cases
 - comes with [substantial documentation of its internal numerics](https://github.com/proximafusion/vmecpp/blob/main/docs/the_numerics_of_vmecpp.pdf)
 
 VMEC++ can run on a laptop, but it is a suitable component for large-scale stellarator optimization pipelines.
 
-On the other hand, some features of the original Fortran VMEC are not available in VMEC++.
+On the other hand, some features of the original Fortran VMEC are intentionally omitted from VMEC++ to reduce complexity.
 See [below](#differences-with-respect-to-parvmecvmec2000) for more details.
 
 <!-- NOTE: if you change the intro above, remember to also adapt docs/index.md! -->
@@ -51,25 +51,29 @@ See [below](#differences-with-respect-to-parvmecvmec2000) for more details.
 
 ## Table of Contents
 
+<!-- toc -->
 - [Usage](#usage)
   - [As a Python package](#as-a-python-package)
   - [With SIMSOPT](#with-simsopt)
-  - [With JAX for gradients](#differentiable-runs)
+  - [With JAX for gradients](#with-jax-for-gradients)
   - [As a command line tool](#as-a-command-line-tool)
   - [As a Docker image](#as-a-docker-image)
 - [Installation](#installation)
-  - [Ubuntu](#ubuntudebian)
-  - [Arch](#arch-linux)
+  - [Ubuntu/Debian](#ubuntudebian)
+  - [Arch Linux](#arch-linux)
   - [Fedora](#fedora)
   - [MacOS](#macos)
-  - [With Nix](#with-nix)
+  - [With Nix (Community support)](#with-nix-community-support)
   - [As part of a conda environment](#as-part-of-a-conda-environment)
   - [C++ build from source](#c-build-from-source)
 - [Hot restart](#hot-restart)
+  - [Example](#example)
+- [Full tests and validation against the reference Fortran VMEC v8.52](#full-tests-and-validation-against-the-reference-fortran-vmec-v852)
 - [Differences with respect to PARVMEC/VMEC2000](#differences-with-respect-to-parvmecvmec2000)
-- [Roadmap](#roadmap)
+  - [Limitations with respect to the Fortran implementations](#limitations-with-respect-to-the-fortran-implementations)
 - [Related repositories](#related-repositories)
 - [License](#license)
+<!-- tocstop -->
 
 <!-- SPHINX-START1 -->
 
@@ -80,7 +84,7 @@ See [examples/](https://github.com/proximafusion/vmecpp/blob/main/examples/) for
 Suitable input files are found in [`examples/data`](https://github.com/proximafusion/vmecpp/blob/main/examples/data).
 If unsure where to start, we suggest giving the [`w7x`](https://github.com/proximafusion/vmecpp/blob/main/examples/data/w7x.json) case a try, which is a five-field-period stellarator case for the [Wendelstein 7-X](https://www.ipp.mpg.de/w7x) stellarator.
 
-For example [`examples/force_residual_convergence.py`](https://github.com/proximafusion/vmecpp/blob/main/examples/force_residual_convergence.py) runs fixed-boundary VMEC++ on the W7-X case and plots the convergence of the force residuals.
+For example [`examples/force_residual_convergence.py`](https://github.com/proximafusion/vmecpp/blob/main/examples/force_residual_convergence.py) runs VMEC++ and plots the force residual convergence. It defaults to the fixed-boundary W7-X case; pass a free-boundary input file to include the vacuum-boundary traces.
 <!-- SPHINX-END1 -->
 ![W7-X force residual convergence](docs/w7x_force_convergence.png)
 <!-- SPHINX-START2 -->
@@ -94,8 +98,10 @@ import vmecpp
 
 # Construct a VmecInput object, e.g. from a classic Fortran input file
 vmec_input = vmecpp.VmecInput.from_file("input.w7x")  # or VMEC++'s w7x.json format
+
 # This is a normal Python object: it can be constructed and modified programmatically
-vmec_input.rbc[0, 0] *= 1.1
+ntor = vmec_input.ntor
+vmec_input.rbc[0, ntor+0] *= 1.1 # m=0, n=0
 
 # Run VMEC++
 vmec_output = vmecpp.run(vmec_input)
@@ -123,7 +129,7 @@ vmec = vmecpp.simsopt_compat.Vmec("input.w7x")
 print(f"Computed plasma volume: {vmec.volume()}")
 ```
 
-## Differentiable runs
+### With JAX for gradients
 
 > [!NOTE]
 > The autodiff API is not yet stable. We are planning to make autodiff the default
@@ -164,11 +170,32 @@ In a terminal in which Python has access to the VMEC++ package:
 
 ```console
 # run on a given input file -> produce corresponding wout_w7x.nc
-# vmecpp is a python module and can be either run with `python -m` or directly as a script
 vmecpp examples/data/input.w7x
 
-# check all options
+# vmecpp is a python module and can also be run with `python -m`
+python -m vmecpp examples/data/input.w7x
+
+vmecpp -t 4 examples/data/input.w7x      # run with up to 4 threads
+vmecpp -q examples/data/input.w7x        # Suppress logging (quiet)
+vmecpp --legacy examples/data/input.w7x  # use tabular output logging like in Fortran VMEC
+
+# convert a classic Fortran indata file to VMEC++'s JSON format -> examples/data/w7x.json
+vmecpp convert examples/data/input.w7x
+
+# compute an mgrid file from a coils file with MAKEGRID -> mgrid_<name>.nc
+# (the JSON file only defines the mgrid grid, it is not a VMEC input)
+vmecpp makegrid examples/data/makegrid_parameters.json examples/data/coils.cth_like
+
+# `mgrid` is an alias of `makegrid`
+vmecpp mgrid examples/data/makegrid_parameters.json examples/data/coils.cth_like
+
+# print the version number
+vmecpp --version
+
+# check all options, including for sub-commands
 vmecpp --help
+vmecpp convert --help
+vmecpp makegrid --help
 ```
 
 ### As a Docker image
@@ -196,7 +223,7 @@ Ubuntu 22.04 and 24.04, as well as Debian 12 are officially supported.
 
 1. Install required system packages:
 ```shell
-sudo apt-get install -y build-essential cmake gfortran libnetcdf-dev libomp-dev libhdf5-dev python3-dev
+sudo apt-get install -y build-essential cmake zlib1g-dev libomp-dev python3-dev
 ```
 
 2. Install VMEC++ as a Python package (possibly after creating a dedicated virtual environment):
@@ -216,7 +243,7 @@ Otherwise the Ubuntu package `python-is-python3` provides the `python` alias.
 1. Install required system packages:
 
 ```shell
-pacman -Sy --noconfirm python-pip gcc gcc-fortran openmp hdf5 netcdf
+pacman -Sy --noconfirm python-pip gcc openmp zlib cmake
 ```
 
 2. Install VMEC++ as a Python package (possibly after creating a virtual environment):
@@ -232,7 +259,7 @@ python -m pip install git+https://github.com/proximafusion/vmecpp
 1. Install required system packages:
 
 ```shell
-dnf install -y python3.10-devel cmake g++ gfortran libomp-devel hdf5-devel netcdf-devel
+dnf install -y python3.10-devel cmake g++ zlib-devel libomp-devel
 ```
 
 2. Install VMEC++ as a Python package (possibly after creating a virtual environment):
@@ -323,14 +350,15 @@ VMEC++ on a configuration that is very similar to the converged equilibrium.
 ```python
 import vmecpp
 
-vmec_input = vmecpp.VmecInput.from_file("w7x.json")
+vmec_input = vmecpp.VmecInput.from_file("examples/data/w7x.json")
 
 # Base run
 vmec_output = vmecpp.run(vmec_input)
 
 # Now let's perturb the plasma boundary a little bit...
-vmec_input.rbc[0, 0] *= 0.8
-vmec_input.rbc[1, 0] *= 1.2
+ntor = vmec_input.ntor
+vmec_input.rbc[0, ntor+0] *= 1.0 + 1.0e-6 # m=0, n=0
+vmec_input.rbc[1, ntor+0] *= 1.0 - 1.0e-6 # m=1, n=0
 # ...and fix up the multigrid steps: hot-restarted runs only allow a single step
 vmec_input.ns_array = vmec_input.ns_array[-1:]
 vmec_input.ftol_array = vmec_input.ftol_array[-1:]
@@ -380,10 +408,6 @@ VMEC++:
 
 ### Limitations with respect to the Fortran implementations
 - `lrfp` flag is available for wout compatibility, but RFP-specific physics is not implemented yet - only stellarators/Tokamaks for now
-- several profile parameterizations are not fully implemented yet:
-   * `sum_cossq_s`
-   * `sum_cossq_sqrts`
-   * `sum_cossq_s_free`
 - 2D preconditioning using block-tridiagonal solver ([`BCYCLIC`](https://www.sciencedirect.com/science/article/abs/pii/S0021999110002536)) is not implemented;
   neither are the associated input fields `precon_type` and `prec2d_threshold`
 - VMEC++ only computes the output quantities if the run converged (can be overridden via `return_outputs_even_if_not_converged` input)
