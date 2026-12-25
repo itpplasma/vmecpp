@@ -520,7 +520,7 @@ if(VMECPP_ENABLE_ENZYME)
     add_executable(jacobian_kernel_autodiff_test
       ${PROJECT_SOURCE_DIR}/src/vmecpp/cpp/vmecpp/common/enzyme/jacobian_kernel_autodiff_test.cc)
     target_compile_options(jacobian_kernel_autodiff_test PRIVATE
-      -O3 -fplugin=${VMECPP_ENZYME_PLUGIN})
+      -O3 -fno-lto -fplugin=${VMECPP_ENZYME_PLUGIN})
     add_test(NAME jacobian_kernel_autodiff COMMAND jacobian_kernel_autodiff_test)
     # Exact Hessian of the composed local force map (all six force-chain kernels):
     # forward/reverse Jacobian vs finite differences, and JVP cost vs FD-HVP.
@@ -528,7 +528,7 @@ if(VMECPP_ENABLE_ENZYME)
       ${PROJECT_SOURCE_DIR}/src/vmecpp/cpp/vmecpp/common/enzyme/local_force_hessian_test.cc
       ${PROJECT_SOURCE_DIR}/src/vmecpp/cpp/vmecpp/vmec/ideal_mhd_model/exact_force_jvp.cc)
     target_compile_options(local_force_hessian_test PRIVATE
-      -O3 -fplugin=${VMECPP_ENZYME_PLUGIN})
+      -O3 -fno-lto -fplugin=${VMECPP_ENZYME_PLUGIN})
     add_test(NAME local_force_hessian COMMAND local_force_hessian_test)
 
     # Wire the exact force Hessian-vector product into the core library and the
